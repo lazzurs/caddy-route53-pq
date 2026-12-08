@@ -1,0 +1,9 @@
+# Used by CI: `caddy adapt` smoke test against the built image.
+example.com {
+	tls internal {
+		protocols tls1.3
+		curves secp384r1mlkem1024 secp256r1mlkem768 x25519mlkem768 secp384r1
+		key_type p384
+	}
+	respond "ok"
+}

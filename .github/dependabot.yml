@@ -1,0 +1,38 @@
+version: 2
+
+# Go modules and Docker base images move together in one weekly PR: the
+# Caddy module in go.mod and the caddy:<version>-alpine base image must stay
+# on the same version (CI enforces it with scripts/check-caddy-version.sh).
+# These use fix(deps), so merging one ships a patch release.
+multi-ecosystem-groups:
+  caddy-stack:
+    schedule:
+      interval: weekly
+      day: monday
+
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    multi-ecosystem-group: caddy-stack
+    patterns: ["*"]
+    commit-message:
+      prefix: fix(deps)
+
+  - package-ecosystem: docker
+    directory: /
+    multi-ecosystem-group: caddy-stack
+    patterns: ["*"]
+    commit-message:
+      prefix: fix(deps)
+
+  # Workflow actions only affect CI, so ci(deps) does not cut a release.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci(deps)

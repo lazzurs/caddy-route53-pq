@@ -1,0 +1,143 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: caddy-route53-pq:ci
+
+jobs:
+  pr-title:
+    name: PR title
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Install cocogitto
+        uses: cocogitto/cocogitto-action@9a9fe03b31c47444290c0d7f9b1ee1b44ee13f20 # v4.1.0
+        with:
+          command: --version
+      - name: Check the PR title is a conventional commit
+        # Squash merges use the PR title as the commit subject, and the
+        # release workflow derives the next version from it.
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: cog verify "$TITLE"
+
+  version-check:
+    name: Caddy version check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./scripts/check-caddy-version.sh
+
+  test:
+    name: Go test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: go vet
+        run: |
+          go vet ./...
+          go vet -tags e2e ./...
+      - name: go test
+        run: go test -race ./...
+      - name: go mod tidy is clean
+        run: |
+          go mod tidy
+          git diff --exit-code go.mod go.sum
+
+  image:
+    name: Image build and smoke tests
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build multi-arch image (no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Load amd64 image for smoke tests
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha
+
+      - name: caddy version and modules
+        run: |
+          docker run --rm "$IMAGE" caddy version
+          docker run --rm "$IMAGE" caddy list-modules | tee modules.txt
+          grep -qx 'dns.providers.route53' modules.txt
+
+      - name: Binary keeps cap_net_bind_service
+        run: docker run --rm --entrypoint getcap "$IMAGE" /usr/bin/caddy | grep -q cap_net_bind_service
+
+      - name: caddy adapt with PQ curves
+        run: |
+          docker run --rm -v "$PWD/testdata/pq.Caddyfile:/etc/caddy/Caddyfile:ro" \
+            "$IMAGE" caddy adapt --config /etc/caddy/Caddyfile --pretty | tee adapted.json
+          grep -q secp384r1mlkem1024 adapted.json
+          grep -q secp256r1mlkem768 adapted.json
+
+      - name: Start container for handshake test
+        run: |
+          docker run -d --name caddy-e2e -p 127.0.0.1:8443:8443 \
+            -v "$PWD/testdata/e2e.Caddyfile:/etc/caddy/Caddyfile:ro" "$IMAGE"
+          for _ in $(seq 1 30); do
+            if docker exec caddy-e2e test -f /data/caddy/pki/authorities/local/root.crt \
+              && curl -sk --tlsv1.3 https://localhost:8443/ >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          docker cp caddy-e2e:/data/caddy/pki/authorities/local/root.crt root.crt
+
+      - name: Handshake test (Go 1.26 client)
+        env:
+          CADDY_E2E_ADDR: 127.0.0.1:8443
+          CADDY_E2E_ROOT_CA: ${{ github.workspace }}/root.crt
+        run: go test -tags e2e -count=1 -v ./e2e/
+
+      - name: Container logs
+        if: always()
+        run: docker logs caddy-e2e 2>&1 | tail -n 50 || true

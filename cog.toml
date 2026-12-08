@@ -1,0 +1,6 @@
+# cocogitto: the release workflow computes the next version with
+# `cog bump --auto --dry-run` and tags it itself (no bump commit, so main
+# can stay protected).
+tag_prefix = "v"
+branch_whitelist = ["main"]
+ignore_merge_commits = true

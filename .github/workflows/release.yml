@@ -1,0 +1,164 @@
+name: Release
+
+# On every push to main: work out the next version from conventional
+# commits (cocogitto). If there is one, build and push the multi-arch image,
+# attest and sign it, then tag the commit and publish a GitHub Release.
+# Everything happens in this one run because tags and releases created with
+# GITHUB_TOKEN do not trigger other workflows.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ghcr.io/${{ github.repository }}
+
+jobs:
+  version:
+    name: Next version
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      caddy: ${{ steps.next.outputs.caddy }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check history is conventional (installs cog)
+        uses: cocogitto/cocogitto-action@9a9fe03b31c47444290c0d7f9b1ee1b44ee13f20 # v4.1.0
+        with:
+          command: check
+      - name: Compute next version
+        id: next
+        run: |
+          out=$(cog bump --auto --dry-run 2>&1) || { echo "$out"; exit 1; }
+          echo "$out"
+          version=$(printf '%s\n' "$out" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | tail -n 1 || true)
+          if [ -n "$version" ] && git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
+            echo "$version already exists; nothing to release"
+            version=""
+          fi
+          caddy=$(awk '$1 == "github.com/caddyserver/caddy/v2" { print $2; exit }' go.mod)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "caddy=${caddy#v}" >> "$GITHUB_OUTPUT"
+          if [ -n "$version" ]; then
+            echo "Releasing $version (Caddy ${caddy})" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No releasable commits since the last tag" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  image:
+    name: Build, push, attest and sign image
+    needs: version
+    if: needs.version.outputs.version != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Caddy version check
+        run: ./scripts/check-caddy-version.sh
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=${{ needs.version.outputs.version }}
+            type=semver,pattern={{version}},value=${{ needs.version.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.version.outputs.version }}
+            type=raw,value=latest
+            type=raw,value=caddy-${{ needs.version.outputs.caddy }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign image (keyless)
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${IMAGE_NAME}@${DIGEST}"
+
+  release:
+    name: Tag and GitHub Release
+    needs: [version, image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Install cocogitto
+        uses: cocogitto/cocogitto-action@9a9fe03b31c47444290c0d7f9b1ee1b44ee13f20 # v4.1.0
+        with:
+          command: --version
+      - name: Tag, changelog and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          CADDY: ${{ needs.version.outputs.caddy }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          git tag -a "$VERSION" -m "$VERSION" "$GITHUB_SHA"
+          {
+            echo "Caddy v${CADDY} with the Route53 DNS provider and hybrid ML-KEM curve names."
+            echo
+            echo '```'
+            echo "${IMAGE_NAME}:${VERSION#v}"
+            echo "${IMAGE_NAME}@${DIGEST}"
+            echo '```'
+            echo
+            cog changelog --at "$VERSION" -t .github/changelog.tera
+          } > notes.md
+          cat notes.md
+          git push origin "refs/tags/$VERSION"
+          gh release create "$VERSION" --verify-tag --title "$VERSION" --notes-file notes.md
