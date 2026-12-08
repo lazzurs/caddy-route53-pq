@@ -35,4 +35,5 @@ LABEL org.opencontainers.image.title="caddy-route53-pq" \
       org.opencontainers.image.source="https://github.com/lazzurs/caddy-route53-pq" \
       org.opencontainers.image.url="https://github.com/lazzurs/caddy-route53-pq" \
       org.opencontainers.image.documentation="https://github.com/lazzurs/caddy-route53-pq#readme" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.vendor="caddy-route53-pq"
