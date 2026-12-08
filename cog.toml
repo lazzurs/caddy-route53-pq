@@ -4,3 +4,9 @@
 tag_prefix = "v"
 branch_whitelist = ["main"]
 ignore_merge_commits = true
+
+# Dependabot security updates arrive as build(deps) commits (they do not
+# follow the fix(deps) prefix in dependabot.yml), so build commits ship a
+# patch release too.
+[commit_types]
+build = { changelog_title = "Builds and dependencies", bump_patch = true }
