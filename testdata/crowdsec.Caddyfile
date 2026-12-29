@@ -1,0 +1,20 @@
+# Used by CI: `caddy validate` smoke test against the built image. No CrowdSec
+# is needed, and CROWDSEC_API_KEY is left unset to cover the fallback.
+{
+	order crowdsec first
+	order appsec after crowdsec
+
+	crowdsec {
+		api_url http://127.0.0.1:8080
+		api_key {$CROWDSEC_API_KEY:unset}
+		appsec_url http://127.0.0.1:7422
+		appsec_max_body_bytes 1048576
+		appsec_fail_open
+	}
+}
+
+http://localhost:8080 {
+	crowdsec
+	appsec
+	respond "ok"
+}

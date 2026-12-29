@@ -31,7 +31,7 @@ RUN setcap cap_net_bind_service=+ep /usr/bin/caddy \
     && /usr/bin/caddy version
 
 LABEL org.opencontainers.image.title="caddy-route53-pq" \
-      org.opencontainers.image.description="Caddy with the Route53 DNS provider and hybrid ML-KEM (post-quantum) TLS curve names" \
+      org.opencontainers.image.description="Caddy with the Route53 DNS provider, the CrowdSec bouncer and hybrid ML-KEM (post-quantum) TLS curve names" \
       org.opencontainers.image.source="https://github.com/lazzurs/caddy-route53-pq" \
       org.opencontainers.image.url="https://github.com/lazzurs/caddy-route53-pq" \
       org.opencontainers.image.documentation="https://github.com/lazzurs/caddy-route53-pq#readme" \
