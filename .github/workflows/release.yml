@@ -150,7 +150,7 @@ jobs:
         run: |
           git tag -a "$VERSION" -m "$VERSION" "$GITHUB_SHA"
           {
-            echo "Caddy v${CADDY} with the Route53 DNS provider and hybrid ML-KEM curve names."
+            echo "Caddy v${CADDY} with the Route53 DNS provider, the CrowdSec bouncer and hybrid ML-KEM curve names."
             echo
             echo '```'
             echo "${IMAGE_NAME}:${VERSION#v}"

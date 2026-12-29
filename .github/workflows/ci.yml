@@ -108,6 +108,8 @@ jobs:
           docker run --rm "$IMAGE" caddy version
           docker run --rm "$IMAGE" caddy list-modules | tee modules.txt
           grep -qx 'dns.providers.route53' modules.txt
+          grep -qx 'http.handlers.crowdsec' modules.txt
+          grep -qx 'http.handlers.appsec' modules.txt
 
       - name: Binary keeps cap_net_bind_service
         run: docker run --rm --entrypoint getcap "$IMAGE" /usr/bin/caddy | grep -q cap_net_bind_service
@@ -118,6 +120,12 @@ jobs:
             "$IMAGE" caddy adapt --config /etc/caddy/Caddyfile --pretty | tee adapted.json
           grep -q secp384r1mlkem1024 adapted.json
           grep -q secp256r1mlkem768 adapted.json
+
+      - name: caddy validate with CrowdSec configured
+        # validate provisions the plugin without contacting CrowdSec.
+        run: |
+          docker run --rm -v "$PWD/testdata/crowdsec.Caddyfile:/etc/caddy/Caddyfile:ro" \
+            "$IMAGE" caddy validate --config /etc/caddy/Caddyfile
 
       - name: Start container for handshake test
         run: |

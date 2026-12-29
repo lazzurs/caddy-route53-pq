@@ -4,7 +4,10 @@ A [Caddy](https://caddyserver.com/) container image with:
 
 - the [Route53 DNS provider](https://github.com/caddy-dns/route53), for ACME
   DNS-01 challenges (wildcard certificates, hosts not reachable from the
-  internet), and
+  internet),
+- the [CrowdSec bouncer](https://github.com/hslatman/caddy-crowdsec-bouncer),
+  to block IPs that CrowdSec has banned and to inspect requests with its
+  AppSec (WAF) component, and
 - two extra hybrid post-quantum key exchange names for the `curves` option:
   `secp384r1mlkem1024` and `secp256r1mlkem768`.
 
@@ -38,7 +41,7 @@ source.
 | `caddy-<version>` | Newest release built on that Caddy version, e.g. `caddy-2.11.9` |
 
 Releases are cut automatically from conventional commits on `main`.
-Dependency updates (Caddy, the Route53 plugin, base images) ship as patch
+Dependency updates (Caddy, the plugins, base images) ship as patch
 releases.
 
 ## Example Caddyfile
@@ -136,6 +139,46 @@ limited to `TXT` records named `_acme-challenge.*`, which is all DNS-01 needs.
 }
 ```
 
+## CrowdSec
+
+The bouncer does nothing until you configure it. It needs a running
+[CrowdSec](https://docs.crowdsec.net/) with a bouncer key
+(`cscli bouncers add caddy`), and its AppSec component if you use `appsec`.
+
+```caddyfile
+{
+	order crowdsec first
+	order appsec after crowdsec
+
+	crowdsec {
+		api_url http://crowdsec:8080
+		api_key {$CROWDSEC_API_KEY:unset}
+		appsec_url http://crowdsec:7422
+		appsec_max_body_bytes 1048576
+		appsec_fail_open
+	}
+}
+
+example.com {
+	crowdsec
+	appsec
+	reverse_proxy app:8080
+}
+```
+
+- The `order` lines are required: Caddy has no default position for plugin
+  directives.
+- `:unset` lets Caddy start when the variable is missing. The plugin refuses
+  an empty key. With a wrong key Caddy serves traffic without IP blocking.
+- `appsec_fail_open` lets requests through when AppSec is unreachable. The
+  default is to block them.
+- AppSec rejects JSON bodies with more than about 1000 values, and a few
+  AppSec blocks get the client IP banned. Leave `appsec` off sites that take
+  large uploads or bulk JSON.
+- Add your own networks to a CrowdSec allowlist (`cscli allowlists`), or a
+  misbehaving local client can get itself banned.
+- Only the HTTP handlers are included, not the layer 4 matcher.
+
 ## Verifying
 
 With OpenSSL 3.5 or later, offer only the hybrid you want to test:
@@ -175,7 +218,7 @@ Once a Caddy release includes
 [caddyserver/caddy#8497](https://github.com/caddyserver/caddy/pull/8497),
 `curves.go` becomes a no-op (it only adds names that are missing). Delete
 `curves.go` and `curves_test.go` at that point; the image then is just
-Caddy plus the Route53 plugin.
+Caddy plus the plugins.
 
 ## Verifying the image
 
@@ -192,5 +235,5 @@ cosign verify ghcr.io/lazzurs/caddy-route53-pq:latest \
 
 ## License
 
-Apache-2.0. Caddy and the Route53 plugin are Apache-2.0 licensed by their
-respective authors.
+Apache-2.0. Caddy and the Route53 and CrowdSec plugins are Apache-2.0
+licensed by their respective authors.
